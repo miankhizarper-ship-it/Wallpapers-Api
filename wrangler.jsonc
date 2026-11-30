@@ -29,7 +29,18 @@
     "UPSTREAM_TIMEOUT_MS": "15000",
     // Rate limit: requests allowed per window, per client IP.
     "RATE_LIMIT_MAX": "100",
-    "RATE_LIMIT_WINDOW_MS": "900000"
+    "RATE_LIMIT_WINDOW_MS": "900000",
+
+    // 4kwallpapers.com sits behind Cloudflare and refuses Cloudflare-to-Cloudflare
+    // traffic (Workers always send an unremovable CF-Worker header), which shows up
+    // as "Upstream blocked the request: ... (status 403, cf-mitigated=challenge)".
+    //
+    // When that happens the API retries the page through a relay / public proxies
+    // instead of failing. Set to "0" to disable the public proxies.
+    "PUBLIC_PROXY_FALLBACK": "1"
+
+    // Best fix: point this at your own relay outside Cloudflare (see relay/README.md).
+    // "UPSTREAM_FETCH_PROXY": "https://your-relay.vercel.app/api/fetch?url={url}"
   }
 
   // ---------------------------------------------------------------------------

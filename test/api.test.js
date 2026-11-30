@@ -14,7 +14,7 @@ describe('health + discovery', () => {
 		const body = await response.json();
 		expect(body.message).toBe('4k-wallpapers API is running');
 		expect(body.runtime).toBe('cloudflare-workers');
-		expect(body.providers).toEqual(['4kwallpapers', 'wallpaperaccess']);
+		expect(body.providers).toEqual(['4kwallpapers']);
 		expect(body.docs).toBe('/api');
 	});
 
@@ -23,50 +23,42 @@ describe('health + discovery', () => {
 		const body = await response.json();
 
 		expect(response.status).toBe(200);
-		expect(body.endpoints.map((endpoint) => endpoint.path)).toContain('/api/wallpaper/{category}/{slug}?provider={p}');
+		expect(body.endpoints.map((endpoint) => endpoint.path)).toContain(
+			'/api/wallpaper/{category}/{slug}?provider={p}',
+		);
+		expect(body.endpoints.map((endpoint) => endpoint.path)).toContain(
+			'/api/diagnose/upstream?provider={p}&path={path}',
+		);
 	});
 
-	it('lists providers with their capabilities', async () => {
+	it('lists the single enabled provider', async () => {
 		const response = await SELF.fetch(apiUrl('/api/providers'));
-		const body = await response.json();
 
 		expect(response.status).toBe(200);
-		expect(body).toEqual([
+		expect(await response.json()).toEqual([
 			{
 				id: '4kwallpapers',
 				name: '4KWallpapers',
 				homepage: 'https://4kwallpapers.com',
 				supports: { categories: true, list: true, search: true, details: true },
 			},
-			{
-				id: 'wallpaperaccess',
-				name: 'WallpaperAccess',
-				homepage: 'https://wallpaperaccess.com',
-				supports: { categories: false, list: true, search: false, details: true },
-			},
 		]);
 	});
 });
 
 describe('validation', () => {
-	it('requires a provider', async () => {
-		const response = await SELF.fetch(apiUrl('/api/categories'));
+	it('rejects an unknown provider with a hint', async () => {
+		const response = await SELF.fetch(apiUrl('/api/categories?provider=wallpaperaccess'));
 
 		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({
-			error: 'Provider is mandatory. Use ?provider=4kwallpapers or ?provider=wallpaperaccess',
-		});
-	});
-
-	it('rejects an unknown provider', async () => {
-		const response = await SELF.fetch(apiUrl('/api/categories?provider=nope'));
-
-		expect(response.status).toBe(400);
-		expect((await response.json()).error).toContain('Invalid provider');
+		const body = await response.json();
+		expect(body.error).toContain('Invalid provider');
+		expect(body.error).toContain('Supported: 4kwallpapers');
+		expect(body.hint).toContain('Only the 4kwallpapers provider is enabled');
 	});
 
 	it('requires a search query', async () => {
-		const response = await SELF.fetch(apiUrl('/api/search?provider=4kwallpapers'));
+		const response = await SELF.fetch(apiUrl('/api/search'));
 
 		expect(response.status).toBe(400);
 		expect(await response.json()).toEqual({
@@ -74,18 +66,11 @@ describe('validation', () => {
 		});
 	});
 
-	it('reports unsupported search for wallpaperaccess', async () => {
-		const response = await SELF.fetch(apiUrl('/api/search/anime?provider=wallpaperaccess'));
-
-		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({ error: 'Search is not supported by this provider' });
-	});
-
 	it('rejects path traversal attempts in slugs', async () => {
-		const response = await SELF.fetch(apiUrl('/api/category/..%2Fsecret?provider=4kwallpapers'));
+		const response = await SELF.fetch(apiUrl('/api/category/..%2Fsecret'));
 
 		expect(response.status).toBe(400);
-		expect((await response.json()).error).toContain('Invalid category slug');
+		expect((await response.json()).error).toContain('Invalid category');
 	});
 });
 
@@ -105,6 +90,7 @@ describe('routing', () => {
 		expect(response.status).toBe(204);
 		expect(response.headers.get('access-control-allow-origin')).toBe('*');
 		expect(response.headers.get('access-control-expose-headers')).toContain('X-Total-Pages');
+		expect(response.headers.get('access-control-expose-headers')).toContain('X-Upstream-Mode');
 	});
 
 	it('adds hardening headers', async () => {

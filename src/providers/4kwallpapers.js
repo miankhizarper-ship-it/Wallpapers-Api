@@ -43,13 +43,14 @@ function toPath(href) {
  */
 async function scrapeListing(url, options, { allowEmpty = false } = {}) {
 	let response;
+	let upstreamMode = null;
 
 	try {
-		response = await fetchDocument(url, options);
+		({ response, mode: upstreamMode } = await fetchDocument(url, options));
 	} catch (error) {
 		// The source site answers 404 for pages past the end of a listing, which
 		// we report as an empty page so "next" buttons stop cleanly.
-		if (error.status === 404) return { items: [], totalPages: 0, sourceUrl: url };
+		if (error.status === 404) return { items: [], totalPages: 0, sourceUrl: url, upstreamMode: null };
 		throw error;
 	}
 
@@ -124,12 +125,12 @@ async function scrapeListing(url, options, { allowEmpty = false } = {}) {
 		throw upstreamError(`No wallpapers found at ${url} - the source page layout may have changed`);
 	}
 
-	return { items, totalPages, sourceUrl: url };
+	return { items, totalPages, sourceUrl: url, upstreamMode };
 }
 
 /** All wallpaper categories offered by the site. */
 export async function categories(options = {}) {
-	const response = await fetchDocument(BASE_URL, options);
+	const { response } = await fetchDocument(BASE_URL, options);
 	const result = [];
 	const seen = new Set();
 
@@ -169,10 +170,14 @@ function collectCategories(target, seen) {
 	});
 }
 
+/** Absolute upstream URL for a listing (also used by `/api/diagnose`). */
+export function listingUrl({ path = '', page = 1 } = {}) {
+	return `${BASE_URL}${buildPageUrl(path, page)}`;
+}
+
 /** Listing for a path (`''` = home, `/anime` = category). */
 export async function list({ path = '', page = 1 } = {}, options = {}) {
-	const url = `${BASE_URL}${buildPageUrl(path, page)}`;
-	return scrapeListing(url, options);
+	return scrapeListing(listingUrl({ path, page }), options);
 }
 
 /** Listing for a single category slug. */
@@ -223,8 +228,10 @@ export async function details({ category: categorySlug, slug } = {}, options = {
 	const url = `${BASE_URL}${path}`;
 
 	let response;
+	let upstreamMode = null;
+
 	try {
-		response = await fetchDocument(url, options);
+		({ response, mode: upstreamMode } = await fetchDocument(url, options));
 	} catch (error) {
 		if (error.status === 404) throw notFound(`Wallpaper not found: ${path}`);
 		throw error;
@@ -284,11 +291,14 @@ export async function details({ category: categorySlug, slug } = {}, options = {
 	if (!exists) throw notFound(`Wallpaper not found: ${path}`);
 
 	return {
-		title: title || fallbackTitle || null,
-		description: description || null,
-		downloadLinks,
-		tags,
-		id: (/-(\d+)\.html$/i.exec(path)?.[1] ?? null),
+		upstreamMode,
+		data: {
+			title: title || fallbackTitle || null,
+			description: description || null,
+			downloadLinks,
+			tags,
+			id: (/-(\d+)\.html$/i.exec(path)?.[1] ?? null),
+		},
 	};
 }
 

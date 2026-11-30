@@ -1,10 +1,12 @@
 # Wallpapers API — Full API Reference
 
-**Version:** `2.0.0` · **Runtime:** Cloudflare Workers · **Format:** JSON (`application/json; charset=utf-8`)
+**Version:** `2.1.0` · **Runtime:** Cloudflare Workers · **Format:** JSON (`application/json; charset=utf-8`)
 
-A multi-provider wallpaper API. It scrapes two public wallpaper sites, normalises
-their markup into a small, predictable JSON shape, and serves the result from the
-edge with caching and rate limiting.
+A wallpaper API that runs as a single Cloudflare Worker. It scrapes
+[4kwallpapers.com](https://4kwallpapers.com), normalises its markup into a small,
+predictable JSON shape, and serves the result from the edge with caching, rate
+limiting and automatic transport fallback when the source site blocks
+Cloudflare-to-Cloudflare traffic.
 
 > **Every example output in this document was produced by the actual Worker code**
 > (`npm test` runs the same scenarios). Only the item lists are shortened — the
@@ -31,45 +33,51 @@ edge with caching and rate limiting.
    - [GET /api/search/{query}](#87-get-apisearchquery)
    - [GET /api/wallpaper/{category}/{slug}](#88-get-apiwallpapercategoryslug)
    - [GET /api/diagnose](#89-get-apidiagnose)
+   - [GET /api/diagnose/upstream](#810-get-apidiagnoseupstream)
 9. [Object reference](#9-object-reference)
 10. [Provider reference](#10-provider-reference)
 11. [Pagination guide](#11-pagination-guide)
 12. [Integration recipes](#12-integration-recipes)
 13. [Limits & troubleshooting](#13-limits--troubleshooting)
-14. [Migrating from v1](#14-migrating-from-v1)
+14. [Version history & migration](#14-version-history--migration)
 
 ---
 
 ## 1. Quick reference
 
-| Method | Path | Provider | Description |
+| Method | Path | `provider` | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/` | — | Health check |
 | `GET` | `/api` | — | Self-describing endpoint index |
-| `GET` | `/api/providers` | — | Providers and their capabilities |
-| `GET` | `/api/categories` | required | All categories of a provider |
-| `GET` | `/api/wallpapers` | required | Home / recent wallpapers (paginated) |
-| `GET` | `/api/category/{slug}` | required | Wallpapers of one category (paginated) |
-| `GET` | `/api/search/{query}` | required | Search (paginated) |
-| `GET` | `/api/search?q={query}` | required | Search, query-string style |
-| `GET` | `/api/wallpaper/{category}/{slug}` | required | One wallpaper with download links |
-| `GET` | `/api/diagnose` | required | Scrape a page and report what was parsed |
+| `GET` | `/api/providers` | — | Provider capabilities |
+| `GET` | `/api/categories` | optional | All categories |
+| `GET` | `/api/wallpapers` | optional | Home / recent wallpapers (paginated) |
+| `GET` | `/api/category/{slug}` | optional | Wallpapers of one category (paginated) |
+| `GET` | `/api/search/{query}` | optional | Search (paginated) |
+| `GET` | `/api/search?q={query}` | optional | Search, query-string style |
+| `GET` | `/api/wallpaper/{category}/{slug}` | optional | One wallpaper with download links |
+| `GET` | `/api/diagnose` | optional | Scrape a page and report what was parsed |
+| `GET` | `/api/diagnose/upstream` | optional | Probe every transport against the source site |
 
-`HEAD` is supported on every route. All routes are `GET`-only — `POST`, `PUT`,
-`DELETE` return `404` from the router.
+`HEAD` is supported on every route. All routes are `GET`-only — `POST`, `PUT`
+and `DELETE` return `404` from the router.
 
-### Providers at a glance
+### Provider at a glance
 
 | Provider id | Source site | Categories | List | Search | Details |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | `4kwallpapers` | [4kwallpapers.com](https://4kwallpapers.com) | ✅ | ✅ | ✅ | ✅ |
-| `wallpaperaccess` | [wallpaperaccess.com](https://wallpaperaccess.com) | — (returns `[]`) | ✅ | ❌ `400` | ✅ |
+
+Only one provider is enabled, so `?provider=4kwallpapers` is **optional**
+everywhere. Passing it is harmless and keeps client code explicit. Any other
+value is a `400` — see [§14](#14-version-history--migration) for why
+`wallpaperaccess` was removed.
 
 ---
 
 ## 2. Base URL
 
-There is one Worker serving both "environments"; use whichever URL you have:
+There is one Worker serving every environment; use whichever URL you have:
 
 | Environment | Base URL |
 | :--- | :--- |
@@ -94,7 +102,7 @@ There is **no authentication** and no API key. The API is public and read-only.
 | :--- | :--- |
 | Body format | JSON only. Responses always have `Content-Type: application/json`. |
 | Character encoding | UTF-8. Non-ASCII titles are returned as-is (not escaped). |
-| `provider` parameter | **Mandatory** on `/api/categories`, `/api/wallpapers`, `/api/category/{slug}`, `/api/search*`, `/api/wallpaper/*` and `/api/diagnose`. Missing → `400`. |
+| `provider` parameter | Optional. Defaults to `4kwallpapers`; an unknown value is a `400`. |
 | `provider` casing | Case-insensitive (`4KWallpapers` works, but lowercase is canonical). |
 | `page` parameter | 1-based integer. Missing, `0`, negative or non-numeric → `1`. Values above `1000` are clamped to `1000`. |
 | Path parameters | URL-encoded. Slugs are validated; `..`, `/` and other unsafe characters → `400`. |
@@ -108,11 +116,11 @@ There is **no authentication** and no API key. The API is public and read-only.
 
 | Parameter | Type | Used by |
 | :--- | :--- | :--- |
-| `provider` | string | all `/api/*` data endpoints |
-| `page` | integer ≥ 1 | `/api/wallpapers`, `/api/category/{slug}`, `/api/search*`, `/api/diagnose` |
+| `provider` | string | all `/api/*` data endpoints (optional) |
+| `page` | integer ≥ 1 | `/api/wallpapers`, `/api/category/{slug}`, `/api/search*`, `/api/diagnose`, `/api/diagnose/upstream` |
 | `slug` | path string | `/api/wallpapers` (optional listing path) |
 | `q` | string | `/api/search` (query-string style) |
-| `path` | path string | `/api/diagnose` only |
+| `path` | path string | `/api/diagnose`, `/api/diagnose/upstream` |
 | `refresh` | `1` | any endpoint — bypass the cache for this request |
 | `nocache` | `1` | alias of `refresh` |
 
@@ -126,7 +134,8 @@ Every response carries these:
 | :--- | :--- | :--- |
 | `Content-Type` | `application/json` | Always JSON |
 | `X-Total-Pages` | `78` | **List endpoints only.** Pages detected in the source pagination bar. `0` means the listing is exhausted. Absent when the source has no pagination. |
-| `X-Cache` | `HIT` / `MISS` / `BYPASS` | Whether the edge cache served it, generated it, or was bypassed (`?refresh=1`, `HEAD`, non-cacheable route). |
+| `X-Upstream-Mode` | `direct` | How the source page was fetched: `direct`, `relay`, `allorigins` or `codetabs`. Absent on endpoints that do not scrape on the request path. |
+| `X-Cache` | `HIT` / `MISS` / `BYPASS` | Whether the edge cache served it, generated it, or was bypassed (`?refresh=1`, `HEAD`, diagnostics). |
 | `Cache-Control` | `public, max-age=300` | How long a client/CDN may cache the response (`CACHE_TTL`). Errors and diagnostics use `no-store`. |
 | `RateLimit-Limit` | `100` | Requests allowed per window. |
 | `RateLimit-Remaining` | `98` | Requests left in the current window. |
@@ -134,7 +143,7 @@ Every response carries these:
 | `RateLimit-Policy` | `100;w=900` | Limit and window size in seconds. |
 | `Retry-After` | `60` | Seconds to wait — on `429` only. |
 | `Access-Control-Allow-Origin` | `*` | CORS |
-| `Access-Control-Expose-Headers` | `X-Total-Pages,X-Cache,RateLimit-…` | These headers are readable from browser JS. |
+| `Access-Control-Expose-Headers` | `X-Total-Pages,X-Cache,X-Upstream-Mode,…` | These headers are readable from browser JS. |
 | `X-Content-Type-Options` | `nosniff` | Hardening |
 | `X-Frame-Options` | `DENY` | Hardening |
 | `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | Hardening |
@@ -144,14 +153,15 @@ Every response carries these:
 ### Raw HTTP example
 
 ```http
-GET /api/category/anime?provider=4kwallpapers&page=2 HTTP/1.1
+GET /api/category/anime?page=2 HTTP/1.1
 Host: wallpapers-api.YOUR-SUBDOMAIN.workers.dev
 ```
 
 ```http
 HTTP/1.1 200 OK
 Content-Type: application/json
-X-Total-Pages: 79
+X-Total-Pages: 78
+X-Upstream-Mode: direct
 X-Cache: MISS
 Cache-Control: public, max-age=300
 RateLimit-Limit: 100
@@ -159,7 +169,7 @@ RateLimit-Remaining: 98
 RateLimit-Reset: 898
 RateLimit-Policy: 100;w=900
 Access-Control-Allow-Origin: *
-Access-Control-Expose-Headers: X-Total-Pages,X-Cache,RateLimit-Limit,RateLimit-Remaining,RateLimit-Reset,RateLimit-Policy,Retry-After
+Access-Control-Expose-Headers: X-Total-Pages,X-Cache,X-Upstream-Mode,RateLimit-Limit,RateLimit-Remaining,RateLimit-Reset,RateLimit-Policy,Retry-After
 X-Content-Type-Options: nosniff
 X-Frame-Options: DENY
 Content-Security-Policy: default-src 'none'; frame-ancestors 'none'
@@ -172,42 +182,35 @@ Referrer-Policy: no-referrer
 
 ## 5. Errors
 
-Every error uses the same shape — a single `error` string. Router-level `404`s
-also carry a `hint`.
+Every error uses the same shape — a single `error` string. When the fix is
+actionable, a `hint` string is added next to it.
 
 ```json
-{ "error": "Provider is mandatory. Use ?provider=4kwallpapers or ?provider=wallpaperaccess" }
+{ "error": "Invalid provider: \"nope\". Supported: 4kwallpapers", "hint": "Only the 4kwallpapers provider is enabled in this deployment." }
 ```
 
 ### Status codes
 
 | Status | When | `error` example |
 | :--- | :--- | :--- |
-| `400` | `provider` missing | `Provider is mandatory. Use ?provider=4kwallpapers or ?provider=wallpaperaccess` |
-| `400` | `provider` unknown | `Invalid provider: "nope". Supported: 4kwallpapers, wallpaperaccess` |
+| `400` | `provider` unknown | `Invalid provider: "nope". Supported: 4kwallpapers` |
 | `400` | Search query missing | `Search query is mandatory. Use /api/search/{query} or ?q={query}` |
-| `400` | Provider has no search | `Search is not supported by this provider` |
-| `400` | Provider has no pagination | `Page navigation is not supported by the wallpaperaccess provider` |
 | `400` | Unsafe path/slug | `Invalid category slug: "../secret"` |
-| `404` | Wallpaper does not exist | `Wallpaper not found: /nature/missing-123.html` |
+| `404` | Wallpaper does not exist | `Upstream answered 404: https://4kwallpapers.com/nature/missing-123.html` |
 | `404` | Unknown route | `Not found: GET /api/nope` + `"hint": "GET /api lists every endpoint"` |
 | `429` | Rate limit exceeded | `Too many requests, please try again later.` |
 | `500` | Unexpected bug | `Internal server error` (details only in Worker logs) |
-| `502` | Source site error / unexpected page | `Upstream answered 500: https://4kwallpapers.com/anime/` |
-| `504` | Source site too slow | `Upstream request timed out after 15000ms: https://4kwallpapers.com/anime/` |
+| `502` | Source blocks Cloudflare | `Upstream blocked the request: https://4kwallpapers.com/ (status 403, cf-mitigated=challenge, server=cloudflare, challenge page)` + `hint` |
+| `502` | Source answered with an error | `Upstream answered 500: https://4kwallpapers.com/anime/` |
+| `502` | Source unreachable | `Could not reach upstream: ...` |
+| `504` | Source too slow | `Upstream request timed out after 15000ms: https://4kwallpapers.com/anime/` |
 
 ### Real error bodies
 
-**400 — missing provider**
+**400 — unknown provider (for example the removed `wallpaperaccess`)**
 
 ```json
-{ "error": "Provider is mandatory. Use ?provider=4kwallpapers or ?provider=wallpaperaccess" }
-```
-
-**400 — unknown provider**
-
-```json
-{ "error": "Invalid provider: \"nope\". Supported: 4kwallpapers, wallpaperaccess" }
+{ "error": "Invalid provider: \"wallpaperaccess\". Supported: 4kwallpapers", "hint": "Only the 4kwallpapers provider is enabled in this deployment." }
 ```
 
 **400 — missing search query**
@@ -216,118 +219,108 @@ also carry a `hint`.
 { "error": "Search query is mandatory. Use /api/search/{query} or ?q={query}" }
 ```
 
-**400 — wallpaperaccess has no search**
-
-```json
-{ "error": "Search is not supported by this provider" }
-```
-
-**400 — path traversal attempt**
+**400 — unsafe slug**
 
 ```json
 { "error": "Invalid category slug: \"../secret\"" }
 ```
 
-**404 — wallpaper not found upstream**
-
-```json
-{ "error": "Wallpaper not found: /nature/missing-123.html" }
-```
-
-**404 — unknown route (note the extra hint)**
+**404 — unknown route**
 
 ```json
 { "error": "Not found: GET /api/nope", "hint": "GET /api lists every endpoint" }
 ```
 
-**502 — the source site failed**
+**404 — wallpaper that does not exist upstream**
+
+```json
+{ "error": "Upstream answered 404: https://4kwallpapers.com/nature/missing-123.html" }
+```
+
+**429 — rate limited**
+
+```json
+{ "error": "Too many requests, please try again later." }
+```
+
+**502 — the source site blocks Cloudflare traffic**
+
+This is the one you will actually hit in production. It means the Worker reached
+the site and was refused; see [§10.2](#102-transports-and-the-403-problem).
+
+```json
+{
+  "error": "Upstream blocked the request: https://4kwallpapers.com/ (status 403, cf-mitigated=challenge, server=cloudflare, challenge page)",
+  "hint": "The source site blocks Cloudflare-to-Cloudflare traffic. Set UPSTREAM_FETCH_PROXY to a relay outside Cloudflare (see relay/README.md), or keep PUBLIC_PROXY_FALLBACK enabled. GET /api/diagnose/upstream shows exactly what each transport returns."
+}
+```
+
+**502 — the source site answered with a server error**
 
 ```json
 { "error": "Upstream answered 500: https://4kwallpapers.com/anime/" }
 ```
 
-**504 — the source site was too slow**
+**504 — the source site timed out**
 
 ```json
 { "error": "Upstream request timed out after 15000ms: https://4kwallpapers.com/anime/" }
 ```
 
-> **Note:** a page *past the end* of a listing is **not** an error — it returns
-> `200` with `[]` and `X-Total-Pages: 0`. See [Pagination](#11-pagination-guide).
-
 ---
 
 ## 6. Rate limiting
 
-* Default: **100 requests per IP per 15 minutes** (`RATE_LIMIT_MAX` /
-  `RATE_LIMIT_WINDOW_MS`).
-* The client IP is taken from `CF-Connecting-IP`.
-* Every response includes `RateLimit-Limit`, `RateLimit-Remaining`,
+Default: **100 requests per IP per 15 minutes** (`RATE_LIMIT_MAX`,
+`RATE_LIMIT_WINDOW_MS`).
+
+* Every rate-limited response carries `RateLimit-Limit`, `RateLimit-Remaining`,
   `RateLimit-Reset` and `RateLimit-Policy`.
-* Exceeding the budget returns `429` with `Retry-After`.
+* When the budget is exhausted the status becomes `429`, `Retry-After` is added
+  and the body is `{ "error": "Too many requests, please try again later." }`.
+* The client IP is taken from `CF-Connecting-IP` (falling back to
+  `X-Forwarded-For`).
+* With the optional native `ratelimits` binding configured in `wrangler.jsonc`
+  the quota is global; otherwise each isolate counts its own requests.
 
 ### Example `429`
 
 ```http
 HTTP/1.1 429 Too Many Requests
+Retry-After: 60
 RateLimit-Limit: 100
 RateLimit-Remaining: 0
-RateLimit-Reset: 412
+RateLimit-Reset: 60
 RateLimit-Policy: 100;w=900
-Retry-After: 412
-
-{ "error": "Too many requests, please try again later." }
 ```
-
-The example above was produced with `RATE_LIMIT_MAX=1` to make it reachable:
 
 ```json
-{
-  "status": 429,
-  "headers": {
-    "ratelimit-limit": "1",
-    "ratelimit-remaining": "0",
-    "ratelimit-reset": "60",
-    "ratelimit-policy": "1;w=60",
-    "retry-after": "60"
-  },
-  "body": { "error": "Too many requests, please try again later." }
-}
+{ "error": "Too many requests, please try again later." }
 ```
-
-> **Deployment note:** by default the limiter is per-isolate best-effort. For a
-> globally consistent quota, enable the optional `RATE_LIMITER` binding in
-> `wrangler.jsonc` (see README) — no API change.
 
 ---
 
 ## 7. Caching
 
-Two independent layers:
+Two layers:
 
-1. **Edge cache (API responses).** Successful `GET` JSON responses are stored in
-   Cloudflare's cache for `CACHE_TTL` seconds (default **300**). Key: the full
-   request URL, including query string.
-2. **Upstream cache (scraped HTML).** The HTML fetch also uses
-   `cf.cacheTtl = CACHE_TTL`, so repeated API calls do not hammer the source
-   sites.
+1. **API responses** — cached in the edge cache for `CACHE_TTL` seconds
+   (default `300`). `X-Cache` reports `HIT`, `MISS` or `BYPASS`.
+   Only `200` responses with a JSON body are stored; errors never are.
+2. **Upstream HTML** — fetched with `cf.cacheTtl` so repeated scrapes of the same
+   page do not hit the source site. Direct fetches only; relay/proxy responses
+   are not edge-cached.
 
-| Behaviour | How |
-| :--- | :--- |
-| Cache hit | `X-Cache: HIT`, response served in a few ms |
-| Cold request | `X-Cache: MISS`, scraped from the source site |
-| Bypass | `?refresh=1` or `?nocache=1` → `X-Cache: BYPASS` |
-| Never cached | `/api/diagnose` (`Cache-Control: no-store`), all non-`200`s, all `HEAD`s |
-| Disable entirely | Set `CACHE_TTL = 0` |
+Bypass the first layer (and force a fresh scrape) with `?refresh=1` or
+`?nocache=1`:
 
 ```bash
-curl -s -o /dev/null -D- "$BASE/api/providers" | grep -i x-cache   # MISS
-curl -s -o /dev/null -D- "$BASE/api/providers" | grep -i x-cache   # HIT
-curl -s -o /dev/null -D- "$BASE/api/providers?refresh=1" | grep -i x-cache  # BYPASS
+curl -i "$BASE/api/category/anime?refresh=1"
 ```
 
-Clients may cache list responses for `max-age` (300 s) safely; use the
-`X-Total-Pages` value from the same response.
+Diagnostics (`/api/diagnose`, `/api/diagnose/upstream`) are always `no-store`.
+
+Set `CACHE_TTL=0` to disable caching entirely.
 
 ---
 
@@ -337,62 +330,60 @@ Clients may cache list responses for `max-age` (300 s) safely; use the
 
 Liveness probe. Never requires a provider.
 
-**Request**
-
 ```bash
 curl "$BASE/"
 ```
-
-**Response `200`** — real output:
 
 ```json
 {
   "message": "4k-wallpapers API is running",
   "name": "wallpapers-api",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "runtime": "cloudflare-workers",
   "providers": [
-    "4kwallpapers",
-    "wallpaperaccess"
+    "4kwallpapers"
   ],
   "docs": "/api"
 }
 ```
 
-| Field | Type | Description |
+| Field | Type | Notes |
 | :--- | :--- | :--- |
-| `message` | string | Constant string, unchanged since v1 (safe for uptime monitors) |
+| `message` | string | Unchanged from v1 — existing uptime checks keep working |
 | `name` | string | Worker name |
 | `version` | string | API version |
 | `runtime` | string | Always `cloudflare-workers` |
 | `providers` | string[] | Registered provider ids |
-| `docs` | string | Path to the endpoint index |
+| `docs` | string | Path of the self-describing index |
 
 ---
 
 ### 8.2. `GET /api` — self description
 
 Machine-readable index of every endpoint plus provider capabilities. Open it in
-a browser after deploying to confirm everything is wired up.
-
-**Request**
+a browser right after deploying.
 
 ```bash
 curl "$BASE/api"
 ```
 
-**Response `200`** (abridged — `endpoints` has 8 entries, shown fully here)
-
 ```json
 {
   "name": "wallpapers-api",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "runtime": "cloudflare-workers",
   "providers": [
-    { "id": "4kwallpapers", "name": "4KWallpapers", "homepage": "https://4kwallpapers.com",
-      "supports": { "categories": true, "list": true, "search": true, "details": true } },
-    { "id": "wallpaperaccess", "name": "WallpaperAccess", "homepage": "https://wallpaperaccess.com",
-      "supports": { "categories": false, "list": true, "search": false, "details": true } }
+    {
+      "id": "4kwallpapers",
+      "name": "4KWallpapers",
+      "homepage": "https://4kwallpapers.com",
+      "supports": {
+        "categories": true,
+        "list": true,
+        "search": true,
+        "details": true
+      }
+    }
   ],
   "endpoints": [
     { "method": "GET", "path": "/", "description": "Health check" },
@@ -402,11 +393,13 @@ curl "$BASE/api"
     { "method": "GET", "path": "/api/category/{slug}?provider={p}&page={n}", "description": "Wallpapers of one category" },
     { "method": "GET", "path": "/api/search/{query}?provider={p}&page={n}", "description": "Search (also available as /api/search?q={query})" },
     { "method": "GET", "path": "/api/wallpaper/{category}/{slug}?provider={p}", "description": "Wallpaper details and download links" },
-    { "method": "GET", "path": "/api/diagnose?provider={p}&path={path}&page={n}", "description": "Scrape a source page and report what was parsed (debugging)" }
+    { "method": "GET", "path": "/api/diagnose?provider={p}&path={path}&page={n}", "description": "Scrape a source page and report what was parsed (debugging)" },
+    { "method": "GET", "path": "/api/diagnose/upstream?provider={p}&path={path}", "description": "Test every transport (direct, relay, public proxies) against the source page" }
   ],
   "notes": [
-    "Every endpoint except / and /api requires ?provider=.",
+    "?provider= is optional while only one provider is enabled (defaults to 4kwallpapers).",
     "Responses are JSON; list endpoints send X-Total-Pages.",
+    "X-Upstream-Mode reports how the page was fetched: direct, relay, allorigins or codetabs.",
     "Add ?refresh=1 (or ?nocache=1) to bypass the edge cache."
   ]
 }
@@ -416,18 +409,11 @@ curl "$BASE/api"
 
 ### 8.3. `GET /api/providers`
 
-Lists providers and what each one supports. Use it to build the `provider`
-selector in a UI instead of hard-coding the list.
-
-**Parameters** — none.
-
-**Request**
+Lists providers and what each one supports.
 
 ```bash
 curl "$BASE/api/providers"
 ```
-
-**Response `200`** — real output:
 
 ```json
 [
@@ -435,103 +421,75 @@ curl "$BASE/api/providers"
     "id": "4kwallpapers",
     "name": "4KWallpapers",
     "homepage": "https://4kwallpapers.com",
-    "supports": { "categories": true, "list": true, "search": true, "details": true }
-  },
-  {
-    "id": "wallpaperaccess",
-    "name": "WallpaperAccess",
-    "homepage": "https://wallpaperaccess.com",
-    "supports": { "categories": false, "list": true, "search": false, "details": true }
+    "supports": {
+      "categories": true,
+      "list": true,
+      "search": true,
+      "details": true
+    }
   }
 ]
 ```
 
-| Field | Type | Description |
+| Field | Type | Notes |
 | :--- | :--- | :--- |
-| `id` | string | Value to pass as `?provider=` |
-| `name` | string | Display name |
+| `id` | string | Value accepted as `?provider=` |
+| `name` | string | Human-readable name |
 | `homepage` | string | Source site |
-| `supports.categories` | boolean | `GET /api/categories` returns data |
-| `supports.list` | boolean | `GET /api/wallpapers`, `/api/category/{slug}` work |
-| `supports.search` | boolean | `GET /api/search*` works |
-| `supports.details` | boolean | `GET /api/wallpaper/...` works |
+| `supports.categories` | boolean | `/api/categories` returns real data |
+| `supports.list` | boolean | `/api/wallpapers` and `/api/category/{slug}` work |
+| `supports.search` | boolean | `/api/search*` works |
+| `supports.details` | boolean | `/api/wallpaper/{category}/{slug}` works |
 
 ---
 
 ### 8.4. `GET /api/categories`
 
-All categories offered by a provider.
+All categories offered by the source site.
 
-**Parameters**
-
-| Name | In | Required | Default | Description |
+| Parameter | In | Required | Default | Values |
 | :--- | :--- | :---: | :--- | :--- |
-| `provider` | query | ✅ | — | `4kwallpapers` \| `wallpaperaccess` |
-
-**Request**
+| `provider` | query | — | `4kwallpapers` | `4kwallpapers` |
 
 ```bash
-curl "$BASE/api/categories?provider=4kwallpapers"
+curl "$BASE/api/categories"
 ```
-
-**Response `200`** — real output:
 
 ```json
 [
   { "name": "Abstract", "url": "/abstract/", "slug": "abstract" },
   { "name": "Anime", "url": "/anime/", "slug": "anime" },
-  { "name": "Black", "url": "/black-dark/", "slug": "black-dark" }
+  { "name": "Nature", "url": "/nature/", "slug": "nature" }
 ]
 ```
 
-(The live site exposes ~30 categories; three are shown here.)
+`slug` is the value to pass to `/api/category/{slug}`. Trailing digits in the
+source's link text are stripped (`"Anime 1234"` → `"Anime"`).
 
-| Field | Type | Description |
-| :--- | :--- | :--- |
-| `name` | string | Display name, with any count suffix stripped (`"Anime 1234"` → `"Anime"`) |
-| `url` | string | Path on the source site |
-| `slug` | string | Value to use as `/api/category/{slug}` |
-
-`wallpaperaccess` has no stable category feed, so it returns an empty array:
-
-```json
-[]
-```
-
-Any top-level wallpaperaccess slug still works with `/api/category/{slug}` — see
-[§10.2](#102-wallpaperaccess).
-
-**Errors:** `400` missing/invalid provider · `502`/`504` source site problems.
+**Errors:** `400` invalid provider · `502`/`504` source site problems.
 
 ---
 
 ### 8.5. `GET /api/wallpapers`
 
-Home / recent wallpapers, or any listing path passed via `slug`.
+Home / recent wallpapers. `slug` optionally points at another listing path.
 
-**Parameters**
-
-| Name | In | Required | Default | Description |
+| Parameter | In | Required | Default | Values |
 | :--- | :--- | :---: | :--- | :--- |
-| `provider` | query | ✅ | — | |
-| `page` | query | — | `1` | Page number (1–1000) |
-| `slug` | query | — | — | Optional listing path, e.g. `nature` or `most-popular-4k-wallpapers` |
-
-**Request**
+| `provider` | query | — | `4kwallpapers` | `4kwallpapers` |
+| `page` | query | — | `1` | 1–1000 |
+| `slug` | query | — | *(home)* | any listing path, e.g. `nature` or `nature/desert-rocks-27362` |
 
 ```bash
-curl -i "$BASE/api/wallpapers?provider=4kwallpapers&page=3"
+curl -i "$BASE/api/wallpapers?page=3"
 ```
-
-**Response headers**
 
 ```http
+HTTP/1.1 200 OK
 X-Total-Pages: 78
+X-Upstream-Mode: direct
 X-Cache: MISS
-Cache-Control: public, max-age=300
 ```
-
-**Response `200`** — real output (shortened; a page holds 24–34 items):
 
 ```json
 [
@@ -542,73 +500,51 @@ Cache-Control: public, max-age=300
     "id": "27978"
   },
   {
-    "title": "Asta Wallpaper",
-    "link": "/anime/asta-red-aesthetic-28014.html",
-    "thumb": "https://4kwallpapers.com/images/walls/thumbs/28014.jpg",
-    "id": "28014"
+    "title": "Desert Rocks Wallpaper",
+    "link": "/nature/desert-rocks-27362.html",
+    "thumb": "https://4kwallpapers.com/images/walls/thumbs/27362.jpg",
+    "id": "27362"
   }
 ]
 ```
 
-With another listing path:
+Notes:
+
+* `link` is a **site-relative** path; prefix it with `https://4kwallpapers.com`
+  to open the page, or split it into `{category}` / `{slug}` for
+  `/api/wallpaper/{category}/{slug}`.
+* `thumb` is always an absolute URL, ready for an `<img src>`.
+* `slug` accepts at most four path segments; deeper paths are a `400`.
 
 ```bash
-curl "$BASE/api/wallpapers?provider=4kwallpapers&slug=nature&page=2"   # → /nature/?page=2
+curl "$BASE/api/wallpapers?slug=nature&page=2"   # → https://4kwallpapers.com/nature/?page=2
 ```
 
-`wallpaperaccess` example (absolute URLs, extra `resolution` field):
-
-```bash
-curl "$BASE/api/wallpapers?provider=wallpaperaccess&slug=anime"
-```
-
-```json
-[
-  {
-    "title": "1920x1338 Anime HD Wallpaper and Background Image",
-    "link": "https://wallpaperaccess.com/download/anime-435",
-    "thumb": "https://wallpaperaccess.com/full/435.jpg",
-    "id": "435",
-    "resolution": "1920x1338"
-  },
-  {
-    "title": "4105x3268 Anime HD Wallpaper and Background Image",
-    "link": "https://wallpaperaccess.com/download/anime-44724",
-    "thumb": "https://wallpaperaccess.com/full/44724.jpg",
-    "id": "44724",
-    "resolution": "4105x3268"
-  }
-]
-```
-
-(A collection page holds ~54 wallpapers; two are shown. Note there is **no**
-`X-Total-Pages` header for this provider — see [§9.2](#92-wallpaper--wallpaperaccess).)
-
-**Errors:** `400` missing/invalid provider · `400` `page > 1` on
-`wallpaperaccess` · `502` when the scraped page contains neither wallpapers nor
-pagination (a sign the source markup changed) · `504` timeout.
+**Errors:** `400` invalid provider or unsafe slug · `502` when the page contains
+neither wallpapers nor pagination (a broken selector) or the source blocks the
+request · `504` timeout.
 
 ---
 
 ### 8.6. `GET /api/category/{slug}`
 
-All wallpapers in one category.
+Same item shape as `/api/wallpapers`, restricted to one category.
 
-**Parameters**
-
-| Name | In | Required | Default | Description |
+| Parameter | In | Required | Default | Values |
 | :--- | :--- | :---: | :--- | :--- |
-| `slug` | path | ✅ | — | Category slug from `/api/categories` (e.g. `anime`) |
-| `provider` | query | ✅ | — | |
-| `page` | query | — | `1` | Page number |
-
-**Request**
+| `slug` | path | ✅ | — | category slug from `/api/categories` |
+| `provider` | query | — | `4kwallpapers` | `4kwallpapers` |
+| `page` | query | — | `1` | 1–1000 |
 
 ```bash
-curl -i "$BASE/api/category/anime?provider=4kwallpapers&page=2"
+curl -i "$BASE/api/category/anime?page=2"
 ```
 
-**Response `200`** — real output:
+```http
+HTTP/1.1 200 OK
+X-Total-Pages: 78
+X-Upstream-Mode: direct
+```
 
 ```json
 [
@@ -619,135 +555,84 @@ curl -i "$BASE/api/category/anime?provider=4kwallpapers&page=2"
     "id": "27978"
   },
   {
-    "title": "Asta Wallpaper",
-    "link": "/anime/asta-red-aesthetic-28014.html",
-    "thumb": "https://4kwallpapers.com/images/walls/thumbs/28014.jpg",
-    "id": "28014"
+    "title": "Frieren Wallpaper",
+    "link": "/anime/frieren-beyond-journeys-end-27104.html",
+    "thumb": "https://4kwallpapers.com/images/walls/thumbs/27104.jpg",
+    "id": "27104"
   }
 ]
 ```
 
-`X-Total-Pages: 78` for `/anime` (the value grows as the site adds wallpapers).
+A page past the end of the listing returns `200` with `[]` and the real
+`X-Total-Pages`, never `404`.
 
-**Page past the end** — real output:
-
-```http
-HTTP/1.1 200 OK
-X-Total-Pages: 0
-```
-
-```json
-[]
-```
-
-For `wallpaperaccess`, the slug is a top-level collection:
-
-```bash
-curl "$BASE/api/category/anime?provider=wallpaperaccess"
-```
-
-```json
-[
-  {
-    "title": "1920x1338 Anime HD Wallpaper and Background Image",
-    "link": "https://wallpaperaccess.com/download/anime-435",
-    "thumb": "https://wallpaperaccess.com/full/435.jpg",
-    "id": "435",
-    "resolution": "1920x1338"
-  }
-]
-```
-
-**Errors:** `400` missing/invalid provider · `400` unsafe slug · `502`/`504` source site.
+**Errors:** `400` invalid provider or unsafe slug · `502`/`504` source site.
 
 ---
 
 ### 8.7. `GET /api/search/{query}`
 
-Search a provider that supports it (`4kwallpapers` only).
+Both styles are equivalent:
 
-Two equivalent forms:
-
-```http
+```
 GET /api/search/{query}?provider={p}&page={n}     ← path style
 GET /api/search?provider={p}&q={query}&page={n}   ← query-string style
 ```
 
-**Parameters**
-
-| Name | In | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `query` / `q` | path / query | ✅ | — | Search term. Spaces are allowed (`anime%20girl`). |
-| `provider` | query | ✅ | — | |
-| `page` | query | — | `1` | Page number |
-
-Multi-word queries are hyphenated the way the source site expects:
-`anime girl` → `anime-girl`.
-
-**Requests**
+| Parameter | In | Required | Notes |
+| :--- | :--- | :---: | :--- |
+| `query` / `q` | path or query | ✅ | Multi-word queries are hyphenated (`anime girl` → `anime-girl`) |
+| `provider` | query | — | Defaults to `4kwallpapers` |
+| `page` | query | — | 1–1000 |
 
 ```bash
-curl -i "$BASE/api/search/anime%20girl?provider=4kwallpapers"
-curl -i "$BASE/api/search?provider=4kwallpapers&q=naruto&page=2"
+curl -i "$BASE/api/search/anime%20girl"
+curl -i "$BASE/api/search?q=naruto&page=2"
 ```
 
-**Response `200`** — real output:
-
 ```http
-X-Total-Pages: 78
+HTTP/1.1 200 OK
+X-Total-Pages: 12
+X-Upstream-Mode: direct
 ```
 
 ```json
 [
   {
-    "title": "Dandadan Wallpaper",
-    "link": "/anime/dandadan-season-3-27978.html",
-    "thumb": "https://4kwallpapers.com/images/walls/thumbs/27978.jpg",
-    "id": "27978"
-  },
-  {
-    "title": "Asta Wallpaper",
-    "link": "/anime/asta-red-aesthetic-28014.html",
-    "thumb": "https://4kwallpapers.com/images/walls/thumbs/28014.jpg",
-    "id": "28014"
+    "title": "Naruto Wallpaper",
+    "link": "/anime/naruto-uzumaki-24519.html",
+    "thumb": "https://4kwallpapers.com/images/walls/thumbs/24519.jpg",
+    "id": "24519"
   }
 ]
 ```
 
-Search with no matches returns `200 []` (the API retries the alternate upstream
-URL form once, automatically).
+If the source answers the `?q=` form with an empty page, the API retries the
+path form automatically — one extra subrequest, no client involvement.
 
-**Errors**
+**Result codes**
 
 | Status | Body |
 | :--- | :--- |
+| `200` | `[ ... ]` — possibly empty if the site found nothing |
 | `400` | `{ "error": "Search query is mandatory. Use /api/search/{query} or ?q={query}" }` |
-| `400` | `{ "error": "Search is not supported by this provider" }` — for `provider=wallpaperaccess` |
+| `502` | The source answered with an error or a blocked/challenge page |
 
 ---
 
 ### 8.8. `GET /api/wallpaper/{category}/{slug}`
 
-One wallpaper, with every download resolution.
+Details and download links for one wallpaper. The `.html` suffix is optional.
 
-**Parameters**
-
-| Name | In | Required | Description |
+| Parameter | In | Required | Notes |
 | :--- | :--- | :---: | :--- |
-| `category` | path | ✅ | Category slug |
-| `slug` | path | ✅ | Wallpaper slug. The `.html` suffix is optional and appended automatically. |
-| `provider` | query | ✅ | |
-
-For `wallpaperaccess` the `{category}` segment is ignored (collections live at
-the site root); pass anything, e.g. the collection name.
-
-**Request — 4kwallpapers**
+| `category` | path | ✅ | e.g. `anime` |
+| `slug` | path | ✅ | e.g. `dandadan-season-3-27978`, with or without `.html` |
+| `provider` | query | — | Defaults to `4kwallpapers` |
 
 ```bash
-curl "$BASE/api/wallpaper/anime/dandadan-season-3-27978?provider=4kwallpapers"
+curl "$BASE/api/wallpaper/anime/dandadan-season-3-27978"
 ```
-
-**Response `200`** — real output (`downloadLinks` typically has 24–42 entries):
 
 ```json
 {
@@ -763,72 +648,48 @@ curl "$BASE/api/wallpaper/anime/dandadan-season-3-27978?provider=4kwallpapers"
       "url": "https://4kwallpapers.com/images/wallpapers/dandadan-season-3-3840x2160-27978.jpg"
     }
   ],
-  "tags": ["Anime", "Dandadan"],
+  "tags": [
+    "Anime",
+    "Dandadan"
+  ],
   "id": "27978"
 }
 ```
 
-**Request — wallpaperaccess**
+Notes:
 
-```bash
-curl "$BASE/api/wallpaper/anime/anime?provider=wallpaperaccess"
-```
+* `title` comes from the page `<h1>`; the `og:title` is the fallback.
+* `description` is the intro paragraph, whitespace-collapsed.
+* `downloadLinks` are deduplicated images under `/images/wallpapers/`, each with
+  the resolution parsed from the file name. Links that are not images (for
+  example `/download/...`) are ignored.
+* `tags` come from the tag block, deduplicated, in source order.
 
-**Response `200`** — real output:
-
-```json
-{
-  "title": "Anime Wallpapers",
-  "description": "A collection of the top 54 Anime wallpapers and backgrounds.",
-  "downloadLink": "https://wallpaperaccess.com/download/anime-435",
-  "image": "https://wallpaperaccess.com/full/435.jpg",
-  "resolution": "1920x1338",
-  "id": "435",
-  "pageUrl": "https://wallpaperaccess.com/anime"
-}
-```
-
-**Response `404`** — real output:
-
-```json
-{ "error": "Wallpaper not found: /nature/missing-123.html" }
-```
-
-A wallpaper URL without `.html` makes the source site answer `200` with the
-*category* page instead of the wallpaper. The API detects that soft 404 and
-still answers `404`.
-
-**Errors:** `404` not found · `400` missing/invalid provider or unsafe slug ·
-`502`/`504` source site.
+**Errors:** `404` wallpaper does not exist · `400` invalid provider or unsafe
+slug · `502`/`504` source site.
 
 ---
 
 ### 8.9. `GET /api/diagnose`
 
-Scrapes the same page as `/api/wallpapers` and reports what was parsed. Intended
-for debugging after a deploy, or when a source site changes its markup. Never
-cached.
+Runs the same scrape as a listing and reports what was found. Never cached.
+Use it when a scraper stops returning results.
 
-**Parameters**
-
-| Name | In | Required | Default | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `provider` | query | ✅ | — | |
-| `path` | query | — | `/` | Listing path inside the source site (e.g. `/anime`) |
-| `page` | query | — | `1` | Page number |
-
-**Request**
+| Parameter | In | Required | Default |
+| :--- | :--- | :---: | :--- |
+| `provider` | query | — | `4kwallpapers` |
+| `path` | query | — | *(home)* — for example `/anime` |
+| `page` | query | — | `1` |
 
 ```bash
-curl "$BASE/api/diagnose?provider=4kwallpapers&path=/anime"
+curl "$BASE/api/diagnose?path=/anime"
 ```
-
-**Response `200`** — real output:
 
 ```json
 {
   "provider": "4kwallpapers",
   "sourceUrl": "https://4kwallpapers.com/anime/",
+  "upstreamMode": "direct",
   "path": "anime",
   "page": 1,
   "itemCount": 2,
@@ -839,39 +700,96 @@ curl "$BASE/api/diagnose?provider=4kwallpapers&path=/anime"
       "link": "/anime/dandadan-season-3-27978.html",
       "thumb": "https://4kwallpapers.com/images/walls/thumbs/27978.jpg",
       "id": "27978"
-    },
-    {
-      "title": "Asta Wallpaper",
-      "link": "/anime/asta-red-aesthetic-28014.html",
-      "thumb": "https://4kwallpapers.com/images/walls/thumbs/28014.jpg",
-      "id": "28014"
     }
   ],
-  "durationMs": 1
+  "durationMs": 412
 }
 ```
 
-| Field | Type | Description |
+| Field | Type | Meaning |
 | :--- | :--- | :--- |
 | `provider` | string | Provider used |
-| `sourceUrl` | string | Exact URL that was scraped |
-| `path` | string | Normalised path (no leading/trailing slash) |
-| `page` | number | Page that was scraped |
-| `itemCount` | number | Wallpapers parsed |
-| `totalPages` | number \| null | Detected pagination, `null` if the page has none |
-| `sample` | object[] | First 3 parsed wallpapers |
-| `durationMs` | number | Wall-clock scrape time; expect 200–800 ms in production |
+| `sourceUrl` | string \| null | The page that was fetched |
+| `upstreamMode` | string \| null | Transport that worked (`direct`, `relay`, `allorigins`, `codetabs`); `null` when nothing was scraped |
+| `path` | string | Normalised listing path (`""` for home) |
+| `page` | integer | Page requested |
+| `itemCount` | integer | Wallpapers parsed |
+| `totalPages` | integer | Pages detected in the pagination bar |
+| `sample` | object[] | First three items |
+| `durationMs` | integer | Wall time of the scrape |
 
-**How to read it**
+`sourceUrl` is the fastest way to confirm the URL the Worker built. `itemCount:
+0` together with a non-zero `totalPages` means the selectors no longer match the
+site's markup.
 
-| Symptom | Likely cause |
-| :--- | :--- |
-| `itemCount: 0` and `totalPages: null` | Source markup changed → selectors need updating |
-| `itemCount: 0` with a `502` | The page was blocked or the layout is unrecognised |
-| `sourceUrl` different from what you expect | URL building for that path needs a look |
-| Very large `durationMs` | Slow source site; consider raising `CACHE_TTL` |
+---
 
-Headers: `Cache-Control: no-store`, `X-Cache: BYPASS`.
+### 8.10. `GET /api/diagnose/upstream`
+
+Fetches the same page through **every** available transport and reports each
+outcome. This is the endpoint that answers "is the source blocking us, or is my
+code broken?". Never cached.
+
+| Parameter | In | Required | Default |
+| :--- | :--- | :---: | :--- |
+| `provider` | query | — | `4kwallpapers` |
+| `path` | query | — | *(home)* — for example `/anime` |
+| `page` | query | — | `1` |
+
+```bash
+curl "$BASE/api/diagnose/upstream?path=/anime"
+```
+
+```json
+{
+  "provider": "4kwallpapers",
+  "target": "https://4kwallpapers.com/anime/",
+  "ok": true,
+  "working": [
+    "relay"
+  ],
+  "hint": null,
+  "probes": [
+    {
+      "transport": "direct",
+      "target": "https://4kwallpapers.com/anime/",
+      "status": 403,
+      "ok": false,
+      "blocked": true,
+      "cfMitigated": "challenge",
+      "contentType": "text/html; charset=UTF-8",
+      "snippet": "4kwallpapers.com | Just a moment... Enable JavaScript and cookies to continue",
+      "ms": 30
+    },
+    {
+      "transport": "relay",
+      "target": "https://relay.example.dev/api/fetch?url=https%3A%2F%2F4kwallpapers.com%2Fanime%2F",
+      "status": 200,
+      "ok": true,
+      "blocked": false,
+      "cfMitigated": null,
+      "contentType": "text/html; charset=utf-8",
+      "snippet": "Anime Wallpapers - 4K Wallpapers",
+      "ms": 240
+    }
+  ]
+}
+```
+
+| Field | Type | Meaning |
+| :--- | :--- | :--- |
+| `target` | string | The page that was probed |
+| `ok` | boolean | At least one transport returned `2xx` |
+| `working` | string[] | Transport ids that returned `2xx` |
+| `hint` | string \| null | What to do when nothing worked |
+| `probes[].transport` | string | `direct`, `relay`, `allorigins` or `codetabs` |
+| `probes[].status` | integer | HTTP status (`0` when the request failed before a response) |
+| `probes[].blocked` | boolean | Status is one of `401/403/429/451/503` |
+| `probes[].cfMitigated` | string \| null | Cloudflare's `cf-mitigated` header, when present |
+| `probes[].error` | string | Only present when `status` is `0` (timeout, DNS, …) |
+| `probes[].ms` | integer | Duration of that probe |
+
+The probes run in parallel, so a single request covers everything.
 
 ---
 
@@ -879,44 +797,17 @@ Headers: `Cache-Control: no-store`, `X-Cache: BYPASS`.
 
 ### 9.1. `Category`
 
-| Field | Type | Nullable | Description |
-| :--- | :--- | :---: | :--- |
-| `name` | string | no | Display name |
-| `url` | string | no | Path on the source site (`/anime/`) |
-| `slug` | string | no | Use with `/api/category/{slug}` |
-
 ```json
-{ "name": "Anime", "url": "/anime/", "slug": "anime" }
+{ "name": "Abstract", "url": "/abstract/", "slug": "abstract" }
 ```
 
-### 9.2. `Wallpaper` — `wallpaperaccess`
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `name` | string | Display name with trailing counters removed |
+| `url` | string | Site-relative path, e.g. `/abstract/` |
+| `slug` | string | Last path segment — pass to `/api/category/{slug}` |
 
-| Field | Type | Nullable | Description |
-| :--- | :--- | :---: | :--- |
-| `title` | string | **yes** | Descriptive label from the image `alt` text |
-| `link` | string | no | **Absolute** URL of the download page |
-| `thumb` | string | **yes** | Absolute image URL (lazy `data-src` resolved) |
-| `id` | string | no | Numeric wallpaper id, as a string |
-| `resolution` | string | **yes** | `"{width}x{height}"` parsed from the label |
-
-```json
-{
-  "title": "1920x1338 Anime HD Wallpaper and Background Image",
-  "link": "https://wallpaperaccess.com/download/anime-435",
-  "thumb": "https://wallpaperaccess.com/full/435.jpg",
-  "id": "435",
-  "resolution": "1920x1338"
-}
-```
-
-### 9.3. `Wallpaper` — `4kwallpapers`
-
-| Field | Type | Nullable | Description |
-| :--- | :--- | :---: | :--- |
-| `title` | string | **yes** | From the anchor `title`, fallback `img[alt]` |
-| `link` | string | no | **Site-relative** path (`/category/slug-id.html`) |
-| `thumb` | string | **yes** | Absolute thumbnail URL |
-| `id` | string | no | Numeric id, as a string |
+### 9.2. `Wallpaper` (list item)
 
 ```json
 {
@@ -927,49 +818,63 @@ Headers: `Cache-Control: no-store`, `X-Cache: BYPASS`.
 }
 ```
 
-### 9.4. `WallpaperDetails` — `4kwallpapers`
-
-| Field | Type | Nullable | Description |
-| :--- | :--- | :---: | :--- |
-| `title` | string | **yes** | Page `h1`, fallback `og:title` |
-| `description` | string | **yes** | Intro paragraph |
-| `downloadLinks` | `{resolution, url}[]` | no | Every available resolution, in page order |
-| `downloadLinks[].resolution` | string | **yes** | `"1920x1080"` |
-| `downloadLinks[].url` | string | no | Absolute image URL |
-| `tags` | string[] | no | Tags, de-duplicated |
-| `id` | string | **yes** | Numeric id parsed from the URL |
-
-### 9.5. `WallpaperDetails` — `wallpaperaccess`
-
-| Field | Type | Nullable | Description |
-| :--- | :--- | :---: | :--- |
-| `title` | string | **yes** | Page `h1` |
-| `description` | string | **yes** | `meta[name=description]` |
-| `downloadLink` | string | **yes** | Absolute download-page URL |
-| `image` | string | **yes** | Absolute full-size image URL |
-| `resolution` | string | **yes** | `"{width}x{height}"` |
-| `id` | string | **yes** | Numeric id |
-| `pageUrl` | string | no | URL that was scraped |
-
-### 9.6. `Provider`
-
-| Field | Type | Description |
+| Field | Type | Notes |
 | :--- | :--- | :--- |
-| `id` | string | Value for `?provider=` |
-| `name` | string | Display name |
-| `homepage` | string | Source site |
-| `supports` | `{categories, list, search, details}: boolean` | Capability flags |
+| `title` | string | From the anchor `title` attribute, falling back to the image `alt` |
+| `link` | string | Site-relative page path |
+| `thumb` | string | Absolute thumbnail URL |
+| `id` | string | Digits at the end of `link`, or the file name of `thumb` |
 
-### 9.7. `Diagnostic`
+### 9.3. `WallpaperDetails`
 
-See [§8.9](#89-get-apidiagnose) for the field table and a live example.
+```json
+{
+  "title": "Dandadan Season 3 Wallpaper",
+  "description": "Get this Cool Dandadan background in 7680x4320 8K resolution from Anime category.",
+  "downloadLinks": [
+    { "resolution": "1920x1080", "url": "https://4kwallpapers.com/images/wallpapers/dandadan-season-3-1920x1080-27978.jpg" }
+  ],
+  "tags": ["Anime", "Dandadan"],
+  "id": "27978"
+}
+```
 
-### 9.8. `Error`
-
-| Field | Type | Present |
+| Field | Type | Notes |
 | :--- | :--- | :--- |
-| `error` | string | always |
-| `hint` | string | only on router `404`s |
+| `title` | string | `<h1>` text, then `og:title` |
+| `description` | string | Intro paragraph, whitespace-collapsed; `""` when absent |
+| `downloadLinks` | `Resolution[]` | Deduplicated, source order |
+| `downloadLinks[].resolution` | string | `1920x1080`, `3840x2160`, … |
+| `downloadLinks[].url` | string | Absolute image URL |
+| `tags` | string[] | Deduplicated, source order |
+| `id` | string | Wallpaper id |
+
+### 9.4. `Provider`
+
+```json
+{
+  "id": "4kwallpapers",
+  "name": "4KWallpapers",
+  "homepage": "https://4kwallpapers.com",
+  "supports": { "categories": true, "list": true, "search": true, "details": true }
+}
+```
+
+### 9.5. `Diagnostic`
+
+See [§8.9](#89-get-apidiagnose) and [§8.10](#810-get-apidiagnoseupstream) for the
+field tables.
+
+### 9.6. `Error`
+
+```json
+{ "error": "Upstream answered 500: https://4kwallpapers.com/anime/" }
+```
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `error` | string | Human-readable message, stable enough to log |
+| `hint` | string? | Present when the fix is actionable (blocked upstream, unknown route) |
 
 ---
 
@@ -977,93 +882,99 @@ See [§8.9](#89-get-apidiagnose) for the field table and a live example.
 
 ### 10.1. `4kwallpapers`
 
-| Endpoint | Upstream URL built |
+| Property | Value |
 | :--- | :--- |
-| `/api/wallpapers?page=1` | `https://4kwallpapers.com/` |
-| `/api/wallpapers?page=3` | `https://4kwallpapers.com/?page=3` |
+| Homepage | `https://4kwallpapers.com` |
+| Parsing | native `HTMLRewriter` (streaming, no browser) |
+| Categories | ✅ from the category menu |
+| Listings | ✅ `?page=N`, ~24–34 items per page |
+| Search | ✅ `?q=` with a path-form retry |
+| Details | ✅ resolutions + tags + description |
+| Upstream cache | `cf.cacheTtl` (same as `CACHE_TTL`) |
+
+URL mapping:
+
+| API request | Source page |
+| :--- | :--- |
+| `/api/wallpapers` | `https://4kwallpapers.com/` |
 | `/api/wallpapers?slug=nature&page=2` | `https://4kwallpapers.com/nature/?page=2` |
-| `/api/category/anime` | `https://4kwallpapers.com/anime/` |
-| `/api/category/anime&page=79` | `https://4kwallpapers.com/anime/?page=79` |
-| `/api/search/naruto` | `https://4kwallpapers.com/search/?q=naruto` |
-| `/api/search/naruto&page=2` | `https://4kwallpapers.com/search/naruto?page=2` |
+| `/api/category/anime?page=2` | `https://4kwallpapers.com/anime/?page=2` |
+| `/api/search/naruto` | `https://4kwallpapers.com/?q=naruto` (retries `/search/naruto` on an empty page) |
 | `/api/wallpaper/anime/dandadan-season-3-27978` | `https://4kwallpapers.com/anime/dandadan-season-3-27978.html` |
 
-**Behaviour notes**
+Markup the scraper relies on: `.wallpapers__item` cards, anchor `title`
+attributes, `images/walls/thumbs/{id}.jpg` thumbnails, `/{category}/{slug}-{id}.html`
+links, `…-{WxH}-{id}.jpg` resolution links and the `.tags` block. If the site
+changes these, `/api/diagnose` reports `itemCount: 0` instead of silently
+returning nothing.
 
-* Promotional / collection cards mixed into listings are filtered out — an item
-  is only kept if its link matches `-{id}.html`.
-* Duplicate links on a page are collapsed.
-* Thumbnails resolve `data-src` → `data-original` → `src` → `srcset`.
-* `X-Total-Pages` = the largest number in the source pagination bar (also
-  cross-checked against `?page=` links).
-* Pages past the end of a listing: source answers `404` → API answers
-  `200 []`, `X-Total-Pages: 0`.
-* A page with neither wallpapers nor pagination → `502` (markup changed/blocked)
-  instead of a silently empty list.
-* Detail slugs get `.html` appended; the soft-404 guard detects category pages
-  served for wallpaper URLs and answers `404`.
-* Category names have count suffixes stripped; tags are de-duplicated.
+### 10.2. Transports and the `403` problem
 
-### 10.2. `wallpaperaccess`
+4kwallpapers.com is itself served through Cloudflare. A Cloudflare Worker
+calling it is *Cloudflare-to-Cloudflare* traffic: the edge attaches a `CF-Worker`
+header that cannot be removed from your code and uses a shared Worker egress IP,
+so the site's bot protection answers `403` (usually with
+`cf-mitigated: challenge`) before any parsing happens.
 
-| Endpoint | Upstream URL built |
-| :--- | :--- |
-| `/api/wallpapers?provider=wallpaperaccess` | `https://wallpaperaccess.com/` |
-| `/api/wallpapers?provider=wallpaperaccess&slug=anime` | `https://wallpaperaccess.com/anime` |
-| `/api/category/anime?provider=wallpaperaccess` | `https://wallpaperaccess.com/anime` |
-| `/api/wallpaper/anime/anime?provider=wallpaperaccess` | `https://wallpaperaccess.com/anime` |
+`fetchDocument` therefore treats `401`, `403`, `429`, `451` and `503` as
+"blocked" and retries the same page in this order:
 
-**Behaviour notes**
+| Order | Transport | Configured by |
+| :---: | :--- | :--- |
+| 1 | `direct` — plain Worker fetch | always tried first |
+| 2 | `relay` — your own endpoint outside Cloudflare | `UPSTREAM_FETCH_PROXY` |
+| 3 | `allorigins` — public raw-HTML proxy | `PUBLIC_PROXY_FALLBACK=1` (default) |
+| 4 | `codetabs` — public raw-HTML proxy | `PUBLIC_PROXY_FALLBACK=1` (default) |
 
-* No browser: the grid is server-rendered, so a plain `fetch` + `HTMLRewriter`
-  scrape is enough (v1 needed Puppeteer).
-* Each wallpaper appears twice in the markup (image link + "Get Wallpaper"
-  button) — results are de-duplicated by numeric id.
-* `title` prefers the descriptive `alt` text, then the anchor `title`.
-* Lazy images are resolved from `data-src`, `srcset`, … before `src`.
-* A `.collection_thumb` fallback handles older grid markup.
-* **No pagination:** `page > 1` → `400 Page navigation is not supported by the
-  wallpaperaccess provider`. The source site serves identical content for
-  `?page=2`.
-* **No search:** `/api/search*` → `400 Search is not supported by this provider`.
-* **No categories:** `/api/categories` → `[]` (every top-level slug still works
-  as a category slug).
-* Items use **absolute** URLs; `X-Total-Pages` is omitted.
+* The template can be `https://relay.example/api/fetch?url={url}`; `{url}` is
+  replaced with the URL-encoded source page. A bare base URL receives `?url=`.
+* A `404` from the direct fetch is **not** retried — the wallpaper genuinely
+  does not exist.
+* The transport that produced the response is exposed as `X-Upstream-Mode`.
+* When every transport fails, the response is `502` with a `hint` pointing at
+  `UPSTREAM_FETCH_PROXY`.
+
+Deploying the relay takes about five minutes and is the only fix that survives
+the public proxies disappearing: [`relay/README.md`](../relay/README.md).
 
 ---
 
 ## 11. Pagination guide
 
-* Every listing endpoint accepts `page` (default `1`, max `1000`).
-* The number of pages comes from the source site and is exposed as
-  **`X-Total-Pages`** on the response — not inside the JSON body, so list
-  responses stay plain arrays.
-* **End of listing:** either `page >= X-Total-Pages`, or the response is `[]`
-  (with `X-Total-Pages: 0`).
-* `wallpaperaccess` listings are single-page: any `page > 1` is a `400`.
+* `page` is 1-based. Omitted or invalid → `1`. Above `1000` → clamped to `1000`.
+* `X-Total-Pages` is scraped from the source pagination bar. It is the total
+  number of pages, not the current page.
+* A page past the end is `200 []` — useful as a natural stop condition.
+* Nothing is remembered between requests: passing "the next page" is the only
+  state a client needs.
 
 ```js
-async function fetchAll(provider, category) {
-  const items = [];
-  for (let page = 1; page <= 1000; page++) {
-    const res = await fetch(
-      `${BASE}/api/category/${category}?provider=${provider}&page=${page}`,
-    );
-    if (!res.ok) throw new Error((await res.json()).error);
+async function fetchAll(category) {
+	const items = [];
 
-    const batch = await res.json();
-    if (batch.length === 0) break;            // past the end
-    items.push(...batch);
+	for (let page = 1; ; page += 1) {
+		const response = await fetch(
+			`${BASE}/api/category/${category}?page=${page}`,
+		);
 
-    const totalPages = Number(res.headers.get('X-Total-Pages') ?? 1);
-    if (page >= totalPages) break;
-  }
-  return items;
+		if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
+
+		const batch = await response.json();
+		if (batch.length === 0) break;
+
+		items.push(...batch);
+
+		const totalPages = Number(response.headers.get('X-Total-Pages') ?? 0);
+		if (totalPages && page >= totalPages) break;
+		if (page >= 1000) break;
+	}
+
+	return items;
 }
 ```
 
-> `X-Total-Pages` is only exposed to browsers because the API sends
-> `Access-Control-Expose-Headers` — no extra CORS configuration is needed.
+Stop on an empty batch **or** on `X-Total-Pages`, and keep a hard cap: some
+categories report stale page counts.
 
 ---
 
@@ -1074,19 +985,23 @@ async function fetchAll(provider, category) {
 ```bash
 BASE=https://wallpapers-api.YOUR-SUBDOMAIN.workers.dev
 
-# 1. categories
-curl -s "$BASE/api/categories?provider=4kwallpapers" | jq -r '.[].slug'
+# category slugs
+curl -s "$BASE/api/categories" | jq -r '.[].slug'
 
-# 2. first page of a category, with the page count
-curl -s -D /tmp/h -o /tmp/b "$BASE/api/category/anime?provider=4kwallpapers"
-grep -i x-total-pages /tmp/h && jq 'length' /tmp/b
+# page 2 of anime, with the total page count
+curl -s -D /tmp/h -o /tmp/b "$BASE/api/category/anime?page=2"
+grep -i x-total-pages /tmp/h
+jq length /tmp/b
 
-# 3. search
-curl -s "$BASE/api/search/naruto?provider=4kwallpapers&page=1" | jq '.[0].link'
+# search
+curl -s "$BASE/api/search/naruto?page=1" | jq '.[0].link'
 
-# 4. download links of one wallpaper
-curl -s "$BASE/api/wallpaper/anime/dandadan-season-3-27978?provider=4kwallpapers" \
-  | jq -r '.downloadLinks[].url'
+# download links of one wallpaper
+curl -s "$BASE/api/wallpaper/anime/dandadan-season-3-27978" \
+  | jq -r '.downloadLinks[] | "\(.resolution)\t\(.url)"'
+
+# is the source reachable right now?
+curl -s "$BASE/api/diagnose/upstream?path=/anime" | jq '{ok, working}'
 ```
 
 ### JavaScript (browser or Node 18+)
@@ -1094,30 +1009,25 @@ curl -s "$BASE/api/wallpaper/anime/dandadan-season-3-27978?provider=4kwallpapers
 ```js
 const BASE = 'https://wallpapers-api.YOUR-SUBDOMAIN.workers.dev';
 
-async function listCategory(slug, page = 1, provider = '4kwallpapers') {
-  const res = await fetch(
-    `${BASE}/api/category/${encodeURIComponent(slug)}?provider=${provider}&page=${page}`,
-  );
-  if (!res.ok) throw new Error((await res.json()).error);
+async function listCategory(slug, page = 1) {
+	const response = await fetch(
+		`${BASE}/api/category/${encodeURIComponent(slug)}?page=${page}`,
+	);
 
-  return {
-    items: await res.json(),
-    totalPages: Number(res.headers.get('X-Total-Pages') ?? 0),
-  };
+	if (!response.ok) {
+		const { error, hint } = await response.json();
+		throw new Error(hint ? `${error} ${hint}` : error);
+	}
+
+	return {
+		items: await response.json(),
+		totalPages: Number(response.headers.get('X-Total-Pages') ?? 0),
+		upstreamMode: response.headers.get('X-Upstream-Mode'),
+	};
 }
 
-// infinite scroll
-let page = 1;
-let finished = false;
-
-async function loadNextPage() {
-  if (finished) return;
-  const { items, totalPages } = await listCategory('anime', page);
-  if (items.length === 0) { finished = true; return; }
-  render(items);
-  finished = page >= totalPages;
-  page++;
-}
+const { items, totalPages } = await listCategory('anime', 2);
+console.log(items.length, totalPages);
 ```
 
 ### Python (requests)
@@ -1127,16 +1037,12 @@ import requests
 
 BASE = "https://wallpapers-api.YOUR-SUBDOMAIN.workers.dev"
 
-res = requests.get(
-    f"{BASE}/api/category/anime",
-    params={"provider": "4kwallpapers", "page": 2},
-    timeout=30,
-)
-res.raise_for_status()
+response = requests.get(f"{BASE}/api/category/anime", params={"page": 2}, timeout=30)
+response.raise_for_status()
 
-print("total pages:", res.headers.get("X-Total-Pages"))
-for wallpaper in res.json():
-    print(wallpaper["title"], wallpaper["thumb"])
+items = response.json()
+total_pages = int(response.headers.get("X-Total-Pages", 0))
+print(len(items), total_pages, response.headers.get("X-Upstream-Mode"))
 ```
 
 ### TypeScript types
@@ -1148,43 +1054,30 @@ export interface Category {
   slug: string;
 }
 
-export interface Wallpaper4K {
-  title: string | null;
-  link: string;        // site-relative path
-  thumb: string | null;
+export interface Wallpaper {
+  title: string;
+  link: string;
+  thumb: string;
   id: string;
 }
 
-export interface WallpaperAccess {
-  title: string | null;
-  link: string;        // absolute URL
-  thumb: string | null;
-  id: string;
-  resolution: string | null;
+export interface Resolution {
+  resolution: string;
+  url: string;
 }
 
-export type Wallpaper = Wallpaper4K | WallpaperAccess;
-
-export interface Details4K {
-  title: string | null;
-  description: string | null;
-  downloadLinks: { resolution: string | null; url: string }[];
+export interface WallpaperDetails {
+  title: string;
+  description: string;
+  downloadLinks: Resolution[];
   tags: string[];
-  id: string | null;
+  id: string;
 }
 
-export interface DetailsAccess {
-  title: string | null;
-  description: string | null;
-  downloadLink: string | null;
-  image: string | null;
-  resolution: string | null;
-  id: string | null;
-  pageUrl: string;
-}
+export type ProviderId = '4kwallpapers';
 
 export interface Provider {
-  id: '4kwallpapers' | 'wallpaperaccess';
+  id: ProviderId;
   name: string;
   homepage: string;
   supports: { categories: boolean; list: boolean; search: boolean; details: boolean };
@@ -1195,78 +1088,72 @@ export interface ApiError {
   hint?: string;
 }
 
-export interface Diagnostic {
-  provider: string;
-  sourceUrl: string;
-  path: string;
-  page: number;
-  itemCount: number;
-  totalPages: number | null;
-  sample: Wallpaper[];
-  durationMs: number;
-}
+export type UpstreamMode = 'direct' | 'relay' | 'allorigins' | 'codetabs';
 ```
 
 ### Showing a wallpaper in an `<img>`
 
-`4kwallpapers` links are site-relative, so join them with its origin:
+`thumb` is already absolute:
 
-```js
-const asset = (path) => new URL(path, 'https://4kwallpapers.com').href;
+```html
+<img src="https://4kwallpapers.com/images/walls/thumbs/27978.jpg" alt="Dandadan Wallpaper" loading="lazy">
 ```
 
-`wallpaperaccess` URLs are already absolute.
+Do not hotlink the full-size files from the details endpoint in production — the
+source site is not a CDN. Cache them on your own storage if you need them.
 
 ---
 
 ## 13. Limits & troubleshooting
 
-| Symptom | Cause & fix |
+| Limit | Value |
 | :--- | :--- |
-| `502 Upstream answered 4xx/5xx` | The source site refused or failed. Retry later; if persistent, run `/api/diagnose`. |
-| `502 No wallpapers found at …` | Source markup changed or a bot challenge was served → selectors need updating. |
-| `504 Upstream request timed out` | Source site slow. Raise `UPSTREAM_TIMEOUT_MS` or rely on the cache. |
-| Always empty arrays for one provider | Run `/api/diagnose?provider=…&path=/…` and compare `itemCount`. |
-| `429` immediately | A shared IP is over the limit; the limiter is per IP. |
+| Best page size | 24–34 wallpapers |
+| Max `page` | 1000 |
+| Max listing path segments | 4 |
+| Rate limit | 100 requests / 15 min / IP |
+| Default cache TTL | 300 s |
+| Upstream timeout | 15 000 ms |
+
+| Symptom | Fix |
+| :--- | :--- |
+| `502 Upstream blocked the request … cf-mitigated=challenge` | The source blocks Cloudflare. Set `UPSTREAM_FETCH_PROXY` — see [`relay/`](../relay/README.md) — or leave `PUBLIC_PROXY_FALLBACK=1`. Confirm with `/api/diagnose/upstream`. |
+| `502 Upstream answered 500` | The source site is having a bad day. Retry later; check with `/api/diagnose/upstream`. |
+| `504 Upstream request timed out` | Raise `UPSTREAM_TIMEOUT_MS`, or the source is slow from your colo. Retry. |
+| `400 Invalid provider` | Only `4kwallpapers` exists. Drop the `provider` parameter. |
+| Always empty arrays | Run `/api/diagnose?path=/…` and compare `itemCount`; `0` means the markup changed. |
 | Stale data | `?refresh=1`, or lower `CACHE_TTL`. |
-| Browser can't read `X-Total-Pages` behind a proxy | Ensure the proxy forwards `Access-Control-Expose-Headers`. |
-
-Operational limits:
-
-* One upstream request per API call (two only when a search retries).
-* Workers subrequest limits apply (50/request on the free plan — never reached here).
-* Response sizes are small: a page of wallpapers is typically 4–12 KB JSON.
-* The Worker bundle is ~95 KiB uncompressed / ~24 KiB gzipped.
-
-> **Scraping note:** this API reads public web pages. Caching is on by default to
-> keep request volume against those sites low — leave it on in production and
-> respect the source sites' terms.
+| `429` too easily | Raise `RATE_LIMIT_MAX`, or configure the native `ratelimits` binding. |
+| Headers missing in the browser | Read them from `Access-Control-Expose-Headers` — `X-Total-Pages` and `X-Upstream-Mode` are exposed. |
 
 ---
 
-## 14. Migrating from v1
+## 14. Version history & migration
 
-Unchanged: all paths, query parameters, the `X-Total-Pages` header, the
-`{ "error": ... }` shape, the `200 []` past the end of a listing, and the `/`
-health-check message.
+### 2.1.0 — single provider + transport fallback
 
-Changed:
+* **`wallpaperaccess` removed.** Its `?provider=wallpaperaccess` requests now
+  answer `400 Invalid provider`. Reasons: it needed Puppeteer for several page
+  types (impossible on Workers) and its Cloudflare-protected HTML is not
+  reachable from a Worker. `test/wallpaperaccess.test.js` and every doc mention
+  are gone.
+* `?provider=` became **optional** (defaults to `4kwallpapers`).
+* New: `X-Upstream-Mode` header, `GET /api/diagnose/upstream`, `relay/`.
+* New env vars: `UPSTREAM_FETCH_PROXY`, `PUBLIC_PROXY_FALLBACK`.
+* Errors may now carry `hint`.
 
-| Area | v1 | v2 |
-| :--- | :--- | :--- |
-| `wallpaperaccess` item `link` | relative (`download/anime-435`) | **absolute** URL |
-| `wallpaperaccess` item fields | `title`, `link`, `thumb` | + `id`, `resolution` |
-| `wallpaperaccess` `page` | silently ignored | `400` for `page > 1` |
-| `wallpaperaccess` details | `title`, `downloadLink` | + `image`, `resolution`, `id`, `pageUrl` |
-| `4kwallpapers` details | `title`, `description`, `downloadLinks`, `tags` | + `id`, de-duplicated `tags` |
-| Category names | stripped at the first letter `i` (regex bug) | count suffix stripped correctly |
-| Runtime | Express on Vercel | Cloudflare Worker |
-| Caching | none | edge cache, `X-Cache` header, `?refresh=1` |
-| Rate limit | `express-rate-limit` per instance | native binding or per-isolate fallback |
+### 2.0.0 — Workers rewrite
 
-New endpoints in v2: `GET /api`, `GET /api/providers`, `GET /api/diagnose`.
+* Express + Puppeteer → one Worker + `HTMLRewriter`.
+* Same public surface as v1: paths, `X-Total-Pages`, `{ "error": ... }`, empty
+  pages past the end.
+* `4kwallpapers` details gained `id`; duplicate tags de-duplicated.
+* Category names are cleaned (`"Anime 1234"` → `"Anime"`); v1 stripped
+  everything after the first letter `i` because of an escaped-regex bug.
 
----
+### Client checklist when upgrading to 2.1.0
 
-*OpenAPI 3.1 description: [`openapi.yaml`](./openapi.yaml) — import it into
-Postman, Insomnia, Swagger Editor or Bruno.*
+1. Delete any `provider=wallpaperaccess` call — it now returns `400`.
+2. `provider=4kwallpapers` may be kept or dropped.
+3. Log `X-Upstream-Mode` if you want visibility into relay usage.
+4. Treat `502` bodies as `{ error, hint? }` and surface `hint` in admin tooling.

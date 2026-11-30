@@ -59,6 +59,16 @@ describe('4kwallpapers listings', () => {
 		]);
 	});
 
+	it('defaults to 4kwallpapers when ?provider= is omitted', async () => {
+		intercept('/', fourKListing);
+
+		const response = await SELF.fetch(apiUrl('/api/wallpapers'));
+
+		expect(response.status).toBe(200);
+		expect(response.headers.get('x-upstream-mode')).toBe('direct');
+		expect(await response.json()).toHaveLength(2);
+	});
+
 	it('builds home listing URLs the way the site does', async () => {
 		intercept('/?page=3', fourKListing);
 
