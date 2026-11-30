@@ -1,0 +1,557 @@
+openapi: 3.1.0
+info:
+  title: Wallpapers API
+  version: 2.0.0
+  summary: Multi-provider wallpaper scraping API running on Cloudflare Workers.
+  description: |
+    Public, read-only API in front of two wallpaper sites. Responses are plain
+    JSON arrays/objects; listing endpoints expose the number of pages in the
+    `X-Total-Pages` response header.
+
+    **Providers**
+
+    | id | Categories | List | Search | Details |
+    | --- | --- | --- | --- | --- |
+    | `4kwallpapers` | yes | yes | yes | yes |
+    | `wallpaperaccess` | returns `[]` | yes | no (`400`) | yes |
+
+    **Conventions**
+
+    * `provider` is mandatory on every `/api/*` data endpoint.
+    * `page` is 1-based; values that are not positive integers fall back to `1`,
+      values above `1000` are clamped.
+    * Errors are always `{ "error": "<message>" }`.
+    * No authentication.
+  license:
+    name: ISC
+servers:
+  - url: https://wallpapers-api.{subdomain}.workers.dev
+    description: Production Worker (replace the subdomain variable)
+    variables:
+      subdomain:
+        default: YOUR-SUBDOMAIN
+        description: Your `workers.dev` subdomain
+  - url: http://localhost:8787
+    description: Local development (`npm run dev`)
+tags:
+  - name: Meta
+    description: Health check, discovery and provider metadata
+  - name: Wallpapers
+    description: Categories, listings, search and details
+  - name: Debug
+    description: Scraper diagnostics
+paths:
+  /:
+    get:
+      tags: [Meta]
+      operationId: healthCheck
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: The API is up
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /api:
+    get:
+      tags: [Meta]
+      operationId: describeApi
+      summary: Self-describing endpoint index
+      security: []
+      responses:
+        "200":
+          description: Every endpoint plus provider capabilities
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  version: { type: string }
+                  runtime: { type: string, const: cloudflare-workers }
+                  providers:
+                    type: array
+                    items: { $ref: "#/components/schemas/Provider" }
+                  endpoints:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        method: { type: string }
+                        path: { type: string }
+                        description: { type: string }
+                  notes:
+                    type: array
+                    items: { type: string }
+  /api/providers:
+    get:
+      tags: [Meta]
+      operationId: listProviders
+      summary: Providers and their capabilities
+      security: []
+      responses:
+        "200":
+          description: All registered providers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Provider" }
+  /api/categories:
+    get:
+      tags: [Wallpapers]
+      operationId: listCategories
+      summary: All categories of a provider
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+      responses:
+        "200":
+          description: Categories (empty array for providers without a category feed)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Category" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+  /api/wallpapers:
+    get:
+      tags: [Wallpapers]
+      operationId: listWallpapers
+      summary: Home / recent wallpapers, or another listing path
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+        - $ref: "#/components/parameters/Page"
+        - name: slug
+          in: query
+          required: false
+          description: Optional listing path inside the source site (`nature`, `most-popular-4k-wallpapers`).
+          schema: { type: string }
+          example: nature
+      responses:
+        "200": { $ref: "#/components/responses/WallpaperList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+  /api/category/{slug}:
+    get:
+      tags: [Wallpapers]
+      operationId: listCategoryWallpapers
+      summary: Wallpapers of one category
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          description: Category slug from `/api/categories`, or a top-level collection slug for `wallpaperaccess`.
+          schema: { type: string }
+          example: anime
+        - $ref: "#/components/parameters/Provider"
+        - $ref: "#/components/parameters/Page"
+      responses:
+        "200": { $ref: "#/components/responses/WallpaperList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+  /api/search/{query}:
+    get:
+      tags: [Wallpapers]
+      operationId: searchWallpapersPath
+      summary: Search (path style)
+      description: |
+        Multi-word queries are hyphenated the way the source site expects
+        (`anime girl` → `anime-girl`). Only `4kwallpapers` supports search.
+      parameters:
+        - name: query
+          in: path
+          required: true
+          schema: { type: string }
+          example: naruto
+        - $ref: "#/components/parameters/Provider"
+        - $ref: "#/components/parameters/Page"
+      responses:
+        "200": { $ref: "#/components/responses/WallpaperList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+  /api/search:
+    get:
+      tags: [Wallpapers]
+      operationId: searchWallpapersQuery
+      summary: Search (query-string style)
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+          example: naruto
+        - $ref: "#/components/parameters/Provider"
+        - $ref: "#/components/parameters/Page"
+      responses:
+        "200": { $ref: "#/components/responses/WallpaperList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+  /api/wallpaper/{category}/{slug}:
+    get:
+      tags: [Wallpapers]
+      operationId: getWallpaperDetails
+      summary: One wallpaper with download links
+      description: |
+        The `.html` suffix on `{slug}` is optional and appended automatically.
+        For `wallpaperaccess` the `{category}` segment is ignored.
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema: { type: string }
+          example: anime
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+          example: dandadan-season-3-27978
+        - $ref: "#/components/parameters/Provider"
+      responses:
+        "200":
+          description: Wallpaper details
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WallpaperDetails4K"
+                  - $ref: "#/components/schemas/WallpaperDetailsAccess"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+  /api/diagnose:
+    get:
+      tags: [Debug]
+      operationId: diagnose
+      summary: Report what a scrape parsed
+      description: Scrapes the same page as a listing and returns the parsed item count, detected pages, the upstream URL and a sample. Never cached.
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+        - name: path
+          in: query
+          required: false
+          description: Listing path inside the source site.
+          schema: { type: string, default: / }
+          example: /anime
+        - $ref: "#/components/parameters/Page"
+      responses:
+        "200":
+          description: Diagnostic report
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Diagnostic" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+components:
+  securitySchemes: {}
+  parameters:
+    Provider:
+      name: provider
+      in: query
+      required: true
+      description: Which source site to scrape. Mandatory on every data endpoint.
+      schema:
+        type: string
+        enum: [4kwallpapers, wallpaperaccess]
+      example: 4kwallpapers
+    Page:
+      name: page
+      in: query
+      required: false
+      description: 1-based page number. Missing/invalid values fall back to `1`; values above `1000` are clamped. `wallpaperaccess` answers `400` for `page > 1`.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 1
+      example: 2
+    CacheBypass:
+      name: refresh
+      in: query
+      required: false
+      description: Set to `1` to bypass the edge cache for this request (`nocache=1` is an alias).
+      schema: { type: string, enum: ["1"] }
+  headers:
+    TotalPages:
+      description: Pages detected in the source pagination bar. `0` means the listing is exhausted. Omitted when the source has no pagination.
+      schema: { type: integer }
+    CacheStatus:
+      description: "HIT (served from edge cache), MISS (generated), BYPASS (cache skipped)."
+      schema: { type: string, enum: [HIT, MISS, BYPASS] }
+    RateLimitLimit:
+      schema: { type: integer }
+      example: 100
+    RateLimitRemaining:
+      schema: { type: integer }
+      example: 98
+    RateLimitReset:
+      description: Seconds until the rate-limit window resets.
+      schema: { type: integer }
+      example: 898
+  responses:
+    WallpaperList:
+      description: "A page of wallpapers. A page past the end of a listing returns `200 []` with `X-Total-Pages: 0`."
+      headers:
+        X-Total-Pages: { $ref: "#/components/headers/TotalPages" }
+        X-Cache: { $ref: "#/components/headers/CacheStatus" }
+        Cache-Control:
+          schema: { type: string }
+          example: public, max-age=300
+        RateLimit-Limit: { $ref: "#/components/headers/RateLimitLimit" }
+        RateLimit-Remaining: { $ref: "#/components/headers/RateLimitRemaining" }
+        RateLimit-Reset: { $ref: "#/components/headers/RateLimitReset" }
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              oneOf:
+                - $ref: "#/components/schemas/Wallpaper4K"
+                - $ref: "#/components/schemas/WallpaperAccess"
+    BadRequest:
+      description: Invalid or missing input
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            missingProvider:
+              value: { error: "Provider is mandatory. Use ?provider=4kwallpapers or ?provider=wallpaperaccess" }
+            invalidProvider:
+              value: { error: "Invalid provider: \"nope\". Supported: 4kwallpapers, wallpaperaccess" }
+            missingQuery:
+              value: { error: "Search query is mandatory. Use /api/search/{query} or ?q={query}" }
+            unsupportedSearch:
+              value: { error: "Search is not supported by this provider" }
+            unsupportedPagination:
+              value: { error: "Page navigation is not supported by the wallpaperaccess provider" }
+            invalidSlug:
+              value: { error: "Invalid category slug: \"../secret\"" }
+    NotFound:
+      description: The wallpaper does not exist, or the route is unknown
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            wallpaper:
+              value: { error: "Wallpaper not found: /nature/missing-123.html" }
+            route:
+              value: { error: "Not found: GET /api/nope", hint: "GET /api lists every endpoint" }
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          schema: { type: integer }
+          example: 412
+        RateLimit-Limit: { $ref: "#/components/headers/RateLimitLimit" }
+        RateLimit-Remaining: { $ref: "#/components/headers/RateLimitRemaining" }
+        RateLimit-Reset: { $ref: "#/components/headers/RateLimitReset" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: "Too many requests, please try again later." }
+    BadGateway:
+      description: The source site answered with an error, or its markup could not be parsed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            upstream5xx:
+              value: { error: "Upstream answered 500: https://4kwallpapers.com/anime/" }
+            unexpectedMarkup:
+              value: { error: "No wallpapers found at https://4kwallpapers.com/anime/ - the source page layout may have changed" }
+    GatewayTimeout:
+      description: The source site took longer than `UPSTREAM_TIMEOUT_MS`
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: "Upstream request timed out after 15000ms: https://4kwallpapers.com/anime/" }
+  schemas:
+    Health:
+      type: object
+      required: [message, name, version, runtime, providers, docs]
+      properties:
+        message: { type: string, const: 4k-wallpapers API is running }
+        name: { type: string, example: wallpapers-api }
+        version: { type: string, example: 2.0.0 }
+        runtime: { type: string, const: cloudflare-workers }
+        providers:
+          type: array
+          items: { type: string }
+          example: [4kwallpapers, wallpaperaccess]
+        docs: { type: string, example: /api }
+    Provider:
+      type: object
+      required: [id, name, homepage, supports]
+      properties:
+        id: { type: string, enum: [4kwallpapers, wallpaperaccess] }
+        name: { type: string, example: 4KWallpapers }
+        homepage: { type: string, format: uri }
+        supports:
+          type: object
+          required: [categories, list, search, details]
+          properties:
+            categories: { type: boolean }
+            list: { type: boolean }
+            search: { type: boolean }
+            details: { type: boolean }
+    Category:
+      type: object
+      required: [name, url, slug]
+      properties:
+        name: { type: string, example: Anime }
+        url: { type: string, example: /anime/ }
+        slug: { type: string, example: anime }
+    Wallpaper4K:
+      type: object
+      description: A wallpaper from `4kwallpapers`. `link` is site-relative.
+      required: [title, link, thumb, id]
+      properties:
+        title:
+          type: [string, "null"]
+          example: Dandadan Wallpaper
+        link:
+          type: string
+          example: /anime/dandadan-season-3-27978.html
+        thumb:
+          type: [string, "null"]
+          format: uri
+          example: https://4kwallpapers.com/images/walls/thumbs/27978.jpg
+        id:
+          type: string
+          pattern: "^\\d+$"
+          example: "27978"
+    WallpaperAccess:
+      type: object
+      description: A wallpaper from `wallpaperaccess`. URLs are absolute and a resolution is included.
+      required: [title, link, thumb, id, resolution]
+      properties:
+        title:
+          type: [string, "null"]
+          example: 1920x1338 Anime HD Wallpaper and Background Image
+        link:
+          type: string
+          format: uri
+          example: https://wallpaperaccess.com/download/anime-435
+        thumb:
+          type: [string, "null"]
+          format: uri
+          example: https://wallpaperaccess.com/full/435.jpg
+        id:
+          type: string
+          pattern: "^\\d+$"
+          example: "435"
+        resolution:
+          type: [string, "null"]
+          pattern: "^\\d{3,5}x\\d{3,5}$"
+          example: 1920x1338
+    WallpaperDetails4K:
+      type: object
+      required: [title, description, downloadLinks, tags, id]
+      properties:
+        title:
+          type: [string, "null"]
+          example: Dandadan Season 3 Wallpaper
+        description:
+          type: [string, "null"]
+          example: Get this Cool Dandadan background in 7680x4320 8K resolution from Anime category.
+        downloadLinks:
+          type: array
+          items:
+            type: object
+            required: [resolution, url]
+            properties:
+              resolution:
+                type: [string, "null"]
+                example: 1920x1080
+              url:
+                type: string
+                format: uri
+                example: https://4kwallpapers.com/images/wallpapers/dandadan-season-3-1920x1080-27978.jpg
+        tags:
+          type: array
+          items: { type: string }
+          example: [Anime, Dandadan]
+        id:
+          type: [string, "null"]
+          example: "27978"
+    WallpaperDetailsAccess:
+      type: object
+      required: [title, description, downloadLink, image, resolution, id, pageUrl]
+      properties:
+        title:
+          type: [string, "null"]
+          example: Anime Wallpapers
+        description:
+          type: [string, "null"]
+          example: A collection of the top 54 Anime wallpapers and backgrounds.
+        downloadLink:
+          type: [string, "null"]
+          format: uri
+          example: https://wallpaperaccess.com/download/anime-435
+        image:
+          type: [string, "null"]
+          format: uri
+          example: https://wallpaperaccess.com/full/435.jpg
+        resolution:
+          type: [string, "null"]
+          example: 1920x1338
+        id:
+          type: [string, "null"]
+          example: "435"
+        pageUrl:
+          type: string
+          format: uri
+          example: https://wallpaperaccess.com/anime
+    Diagnostic:
+      type: object
+      required: [provider, sourceUrl, path, page, itemCount, totalPages, sample, durationMs]
+      properties:
+        provider: { type: string, example: 4kwallpapers }
+        sourceUrl:
+          type: string
+          format: uri
+          example: https://4kwallpapers.com/anime/
+        path: { type: string, example: anime }
+        page: { type: integer, example: 1 }
+        itemCount: { type: integer, example: 24 }
+        totalPages:
+          type: [integer, "null"]
+          example: 79
+        sample:
+          type: array
+          maxItems: 3
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/Wallpaper4K"
+              - $ref: "#/components/schemas/WallpaperAccess"
+        durationMs:
+          type: integer
+          description: Wall-clock scrape time. Expect 200–800 ms in production.
+          example: 412
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        hint:
+          type: string
+          description: Only present on router 404s.

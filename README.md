@@ -19,6 +19,22 @@ No Node.js built-ins and no browser are required, so it deploys on the
 
 ---
 
+## Documentation
+
+| Document | What is inside |
+| :--- | :--- |
+| **[`docs/API.md`](docs/API.md)** | Full API reference: every endpoint and parameter, all response headers, the complete status-code catalogue, field-by-field object tables, real example payloads, provider behaviour, pagination guide, cURL/JavaScript/Python/TypeScript recipes and troubleshooting. |
+| **[`docs/openapi.yaml`](docs/openapi.yaml)** | OpenAPI 3.1 description of the whole surface — import it into Postman, Insomnia, Swagger Editor or Bruno. |
+
+Quick sanity check of a fresh deployment:
+
+```bash
+curl "$BASE/api"                                   # endpoint index
+curl "$BASE/api/diagnose?provider=4kwallpapers&path=/anime"   # scraper health
+```
+
+---
+
 ## Deploy in three commands
 
 ```bash
