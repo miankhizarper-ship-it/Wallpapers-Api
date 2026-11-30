@@ -1,22 +1,36 @@
 {
-  "name": "4kwallpapers-api",
-  "version": "1.0.0",
-  "main": "index.js",
+  "name": "wallpapers-api",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-provider wallpaper scraping API for Cloudflare Workers",
+  "main": "src/index.js",
+  "keywords": [
+    "wallpapers",
+    "api",
+    "cloudflare",
+    "workers",
+    "scraper"
+  ],
   "scripts": {
-    "start": "node index.js"
+    "dev": "wrangler dev --ip 0.0.0.0 --port 8787",
+    "start": "wrangler dev --ip 0.0.0.0 --port 8787",
+    "deploy": "wrangler deploy",
+    "build:worker": "wrangler deploy --dry-run --outdir dist",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "cf-typegen": "wrangler types"
   },
   "dependencies": {
-    "express": "^4.18.2",
-    "axios": "^1.6.0",
-    "cheerio": "^1.0.0-rc.12",
-    "cors": "^2.8.5",
-    "helmet": "^7.1.0",
-    "morgan": "^1.10.0",
-    "express-rate-limit": "^7.1.5"
+    "hono": "^4.13.23"
   },
-  "description": "",
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs"
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.9.14",
+    "vitest": "^3.2.0",
+    "wrangler": "^4.169.1"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "ISC"
 }

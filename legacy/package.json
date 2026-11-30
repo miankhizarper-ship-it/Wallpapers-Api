@@ -1,0 +1,21 @@
+{
+  "name": "4kwallpapers-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Legacy Express version of the wallpaper API (Vercel / Node). Kept for reference - the Cloudflare Workers version lives at the repository root.",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "axios": "^1.6.0",
+    "cheerio": "^1.0.0-rc.12",
+    "cors": "^2.8.5",
+    "helmet": "^7.1.0",
+    "morgan": "^1.10.0",
+    "express-rate-limit": "^7.1.5"
+  },
+  "license": "ISC"
+}
